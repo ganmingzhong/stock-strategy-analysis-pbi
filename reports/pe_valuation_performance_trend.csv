@@ -1,0 +1,6 @@
+pe_category,count,win_rate,mean_return,median_return,std_return,profit_factor,avg_mfe,avg_mae,max_return,min_return,target_hits,stop_hits,timeouts,target_hit_rate,stop_rate,timeout_rate,avg_days_to_target
+Deep Value (<15),68,55.9,4.19,1.33,13.29,2.69,7.58,-5.43,61.13,-14.6,38,30,0,55.9,44.1,0.0,52.6
+Fair Value (15-25),148,43.9,1.2,-1.9,10.85,1.35,6.79,-6.2,41.67,-22.1,65,82,1,43.9,55.4,0.7,55.3
+Growth (25-50),191,44.0,0.72,-1.66,11.04,1.22,5.7,-5.52,76.67,-15.39,79,107,5,41.4,56.0,2.6,54.2
+High Growth (>50),39,48.7,10.33,-0.62,37.02,3.43,12.86,-8.97,191.14,-25.54,18,20,1,46.2,51.3,2.6,49.7
+Unprofitable / N/A,9,11.1,-5.34,-5.79,5.32,0.11,8.0,-9.84,5.75,-13.16,1,8,0,11.1,88.9,0.0,10.0
