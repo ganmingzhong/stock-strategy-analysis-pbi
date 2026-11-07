@@ -7,7 +7,10 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Dict, List, Optional
 import pandas as pd
-import yfinance as yf
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
 
 from src.config import CACHE_DB_PATH
 
@@ -85,7 +88,14 @@ def _normalize_df(df: pd.DataFrame) -> pd.DataFrame:
         normalized.rename(columns={"datetime": "date"}, inplace=True)
 
     if "date" in normalized.columns:
-        normalized["date"] = pd.to_datetime(normalized["date"]).dt.tz_localize(None)
+        date_ser = normalized["date"]
+        if hasattr(date_ser, "dt") and getattr(date_ser.dt, "tz", None) is not None:
+            normalized["date"] = date_ser.dt.tz_localize(None)
+        else:
+            parsed = pd.to_datetime(date_ser, errors="coerce")
+            if hasattr(parsed, "dt") and getattr(parsed.dt, "tz", None) is not None:
+                parsed = parsed.dt.tz_localize(None)
+            normalized["date"] = parsed
     else:
         normalized["date"] = pd.date_range(end=pd.Timestamp.now(), periods=len(normalized), freq="B")
 
@@ -140,9 +150,26 @@ def fetch_stock_prices(
     init_price_db(db_path)
     clean_ticker = ticker.strip().upper()
 
+    # If a custom start date is requested, fetch 'max' history into cache so pre-start EMA200 warmup
+    # and late-IPO stocks (e.g. GOOGL 2004, BIDU 2005) are cached once cleanly without repeated downloads.
+    effective_period = "max" if (start is not None or period == "max") else period
+
     conn = sqlite3.connect(db_path)
     today = datetime.utcnow()
     today_str = today.strftime("%Y-%m-%d")
+
+    def _slice_requested_range(full_df: pd.DataFrame) -> pd.DataFrame:
+        if full_df.empty:
+            return full_df
+        out = full_df
+        if start:
+            # Include ~450 calendar days (~300 trading bars) prior to start for EMA200 & ADX warmup
+            warmup_start_dt = pd.to_datetime(start) - timedelta(days=450)
+            out = out[out["date"] >= warmup_start_dt]
+        if end:
+            end_dt = pd.to_datetime(end)
+            out = out[out["date"] <= end_dt]
+        return out.reset_index(drop=True)
 
     if not force_refresh:
         cursor = conn.cursor()
@@ -155,20 +182,28 @@ def fetch_stock_prices(
             last_fetched, row_count, cached_start, cached_end, cached_period = row
 
             if start:
-                req_start_dt = pd.to_datetime(start)
+                req_start_dt = pd.to_datetime(start) - timedelta(days=400)
             else:
-                req_days = _period_to_days(period)
+                req_days = _period_to_days(effective_period)
                 req_start_dt = today - timedelta(days=req_days - 30)
 
             cached_start_dt = pd.to_datetime(cached_start) if cached_start else None
 
             is_start_sufficient = (
-                (cached_start_dt is not None and cached_start_dt <= req_start_dt)
-                if period != "max"
-                else (cached_period == "max")
+                (cached_period == "max")
+                or (
+                    start is None
+                    and cached_period
+                    and _period_to_days(str(cached_period)) >= _period_to_days(effective_period)
+                )
+                or (
+                    effective_period != "max"
+                    and cached_start_dt is not None
+                    and cached_start_dt <= req_start_dt
+                )
             )
 
-            if row_count > 100 and is_start_sufficient:
+            if row_count > 50 and is_start_sufficient:
                 query = (
                     "SELECT date, open, high, low, close, volume FROM price_cache "
                     "WHERE ticker = ? ORDER BY date ASC"
@@ -177,22 +212,21 @@ def fetch_stock_prices(
                 if not cached_df.empty:
                     cached_df["date"] = pd.to_datetime(cached_df["date"])
                     conn.close()
-                    return cached_df
+                    return _slice_requested_range(cached_df)
 
-    download_kwargs = {
-        "interval": "1d",
-        "auto_adjust": False,
-        "actions": False,
-        "progress": False,
-    }
-    if start and end:
-        download_kwargs["start"] = start
-        download_kwargs["end"] = end
-    else:
-        download_kwargs["period"] = period
+    if yf is None:
+        conn.close()
+        raise RuntimeError(f"yfinance is not installed in this Python environment to download {clean_ticker}.")
 
     try:
-        raw_df = yf.download(clean_ticker, **download_kwargs)
+        # Use isolated yf.Ticker().history() instead of yf.download() to prevent shared-state cross-ticker bleed
+        ticker_obj = yf.Ticker(clean_ticker)
+        raw_df = ticker_obj.history(
+            period=effective_period,
+            interval="1d",
+            auto_adjust=False,
+            actions=False,
+        )
         if raw_df is None or raw_df.empty:
             conn.close()
             return pd.DataFrame()
@@ -232,7 +266,7 @@ def fetch_stock_prices(
             INSERT OR REPLACE INTO cache_metadata (ticker, last_fetched, row_count, start_date, end_date, period)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (clean_ticker, today_str, len(df), min_date, max_date, period),
+            (clean_ticker, today_str, len(df), min_date, max_date, effective_period),
         )
         conn.commit()
     except Exception as exc:
@@ -240,12 +274,14 @@ def fetch_stock_prices(
         raise RuntimeError(f"Error downloading prices for {clean_ticker}: {exc}") from exc
 
     conn.close()
-    return df
+    return _slice_requested_range(df)
 
 
 def fetch_batch_stock_prices(
     tickers: List[str],
     period: str = "5y",
+    start: Optional[str] = None,
+    end: Optional[str] = None,
     force_refresh: bool = False,
     progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, pd.DataFrame]:
@@ -261,6 +297,8 @@ def fetch_batch_stock_prices(
             df = fetch_stock_prices(
                 clean_ticker,
                 period=period,
+                start=start,
+                end=end,
                 force_refresh=force_refresh,
             )
             if not df.empty:

@@ -1,6 +1,13 @@
 """Configuration and defaults for Supertrend Quantitative Stock Analysis."""
 from pathlib import Path
-from src.sp500_list import HK_TOP_TICKERS, SP100_TICKERS, SP500_TICKERS, TECH_EXPANDED_TICKERS
+from src.sp500_list import (
+    CLASSIC_PRIME_2000_2016_TICKERS,
+    HK_TOP_TICKERS,
+    HSI_MAINLAND_TICKERS,
+    SP100_TICKERS,
+    SP500_TICKERS,
+    TECH_EXPANDED_TICKERS,
+)
 
 # Paths
 BASE_DIR = Path(__file__).resolve().parent.parent

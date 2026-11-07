@@ -256,10 +256,20 @@ def detect_supertrend_signals(
     leverage: float = DEFAULT_LEVERAGE,
     benchmark_df: Optional[pd.DataFrame] = None,
     forward_days: List[int] = DEFAULT_FORWARD_DAYS,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ) -> List[SupertrendSignalEvent]:
     """Execute the exact Supertrend strategy rules from Stock Market Analysis and return signal/trade events."""
     min_rows = max(ema_length, swing_lookback, atr_length) + 5
-    if df is None or df.empty or len(df) < min_rows:
+    if df is None or df.empty:
+        return []
+
+    work_df = df
+    if end_date:
+        end_ts = pd.to_datetime(end_date)
+        work_df = work_df[pd.to_datetime(work_df["date"]) <= end_ts].reset_index(drop=True)
+
+    if work_df.empty or len(work_df) < min_rows:
         return []
 
     mode_cfg = resolve_supertrend_mode(strategy_mode)
@@ -272,7 +282,7 @@ def detect_supertrend_signals(
     effective_trade_count_logic = req_logic if entry_mode != "cross" else "legacy"
 
     data = calculate_supertrend_indicators(
-        df,
+        work_df,
         atr_length=atr_length,
         factor=factor,
         ema_length=ema_length,
@@ -339,6 +349,13 @@ def detect_supertrend_signals(
         start_idx = max(swing_lookback + 1, atr_length + 1, trade_start_index, 1)
     if entry_mode == "adx_uptrend":
         start_idx = max(start_idx, trade_start_index + adx_trend_lookback)
+
+    if start_date:
+        start_dt_np = pd.to_datetime(start_date).to_datetime64()
+        date_idx = int(np.searchsorted(dates, start_dt_np, side="left"))
+        if date_idx >= n:
+            return []
+        start_idx = max(start_idx, date_idx)
 
     position = 0
     entry_price = 0.0
@@ -1053,6 +1070,8 @@ def compare_all_supertrend_strategies(
     adx_trend_lookback: int = DEFAULT_ADX_TREND_LOOKBACK,
     long_only: bool = True,
     trade_count_logic: str = "legacy",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ) -> pd.DataFrame:
     """Evaluate and compare all 10 Supertrend strategies (excluding weekly EMA filter) across the loaded price dictionary."""
     records = []
@@ -1074,6 +1093,8 @@ def compare_all_supertrend_strategies(
                 long_only=long_only,
                 trade_count_logic=trade_count_logic,
                 forward_days=[20],
+                start_date=start_date,
+                end_date=end_date,
             )
             all_evs.extend(evs)
 
@@ -1135,4 +1156,202 @@ def compare_all_supertrend_strategies(
     if not res_df.empty:
         res_df.sort_values(by=["supertrend_score", "mean_return"], ascending=[False, False], inplace=True)
     return res_df
+
+
+def analyze_tp_multiplier_sensitivity(
+    price_dict: Dict[str, pd.DataFrame],
+    fundamentals_df: Optional[pd.DataFrame] = None,
+    strategy_mode: str = "tp",
+    tp_multipliers: Optional[List[float]] = None,
+    atr_length: int = DEFAULT_ATR_LENGTH,
+    factor: float = DEFAULT_FACTOR,
+    ema_length: int = DEFAULT_EMA_LENGTH,
+    swing_lookback: int = DEFAULT_SWING_LOOKBACK,
+    max_trades: int = DEFAULT_MAX_TRADES,
+    adx_threshold: float = DEFAULT_ADX_THRESHOLD,
+    adx_trend_lookback: int = DEFAULT_ADX_TREND_LOOKBACK,
+    long_only: bool = True,
+    trade_count_logic: str = "legacy",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Evaluate how TP Multiplier (Risk-Reward ratio) impacts Win Rate, Return, and Profit Factor overall and by Sector.
+
+    Returns:
+      (overall_tp_df, sector_tp_grid_df, best_tp_by_sector_df)
+    """
+    if tp_multipliers is None:
+        tp_multipliers = [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
+
+    # Map trend-exit strategies to their corresponding TP/SL strategy mode
+    tp_mode_map = {
+        "trend": "tp",
+        "tp": "tp",
+        "supertrend_no_ema_trend": "supertrend_no_ema_tp",
+        "supertrend_no_ema_tp": "supertrend_no_ema_tp",
+        "adx_trend": "adx_tp",
+        "adx_tp": "adx_tp",
+        "adx_uptrend": "adx_uptrend_tp",
+        "adx_uptrend_tp": "adx_uptrend_tp",
+        "cross_trend": "cross_tp",
+        "cross_tp": "cross_tp",
+    }
+    eval_mode = tp_mode_map.get(strategy_mode, "tp")
+
+    sector_lookup: Dict[str, str] = {}
+    if fundamentals_df is not None and not fundamentals_df.empty and "ticker" in fundamentals_df.columns:
+        for _, r in fundamentals_df.iterrows():
+            sector_lookup[str(r["ticker"])] = str(r.get("sector") or "Unknown")
+
+    overall_records = []
+    sector_records = []
+
+    for tp_mult in tp_multipliers:
+        all_evs: List[SupertrendSignalEvent] = []
+        for sym, p_df in price_dict.items():
+            evs = detect_supertrend_signals(
+                df=p_df,
+                ticker=sym,
+                strategy_mode=eval_mode,
+                atr_length=atr_length,
+                factor=factor,
+                ema_length=ema_length,
+                swing_lookback=swing_lookback,
+                tp_multiplier=float(tp_mult),
+                max_trades=max_trades,
+                adx_threshold=adx_threshold,
+                adx_trend_lookback=adx_trend_lookback,
+                long_only=long_only,
+                trade_count_logic=trade_count_logic,
+                forward_days=[20],
+                start_date=start_date,
+                end_date=end_date,
+            )
+            all_evs.extend(evs)
+
+        total = len(all_evs)
+        if total == 0:
+            continue
+
+        rets = np.array([e.target_return for e in all_evs], dtype=float)
+        days_arr = np.array([e.target_days for e in all_evs], dtype=float)
+        wins = rets[rets > 0]
+        losses = rets[rets < 0]
+        tp_hits = sum(1 for e in all_evs if e.target_outcome == "Target Hit")
+        sl_hits = sum(1 for e in all_evs if e.target_outcome == "Stop Loss")
+        timeouts = sum(1 for e in all_evs if e.target_outcome == "Timeout")
+
+        win_rate = (len(wins) / total) * 100.0
+        tp_hit_rate = (tp_hits / total) * 100.0
+        sl_hit_rate = (sl_hits / total) * 100.0
+        mean_ret = float(np.mean(rets))
+        med_ret = float(np.median(rets))
+        sum_gain = float(np.sum(wins)) if len(wins) > 0 else 0.0
+        sum_loss = abs(float(np.sum(losses))) if len(losses) > 0 else 0.0
+        pf = round(sum_gain / sum_loss, 2) if sum_loss > 0 else (99.0 if sum_gain > 0 else 0.0)
+        avg_days = float(np.mean(days_arr))
+        score = round((win_rate / 100.0) * min(pf, 10.0) * np.log10(total + 1), 2)
+
+        overall_records.append({
+            "strategy_mode": eval_mode,
+            "tp_multiplier": float(tp_mult),
+            "count": total,
+            "tp_hits": tp_hits,
+            "sl_hits": sl_hits,
+            "timeouts": timeouts,
+            "win_rate": round(win_rate, 1),
+            "tp_hit_rate": round(tp_hit_rate, 1),
+            "sl_hit_rate": round(sl_hit_rate, 1),
+            "mean_return": round(mean_ret, 2),
+            "median_return": round(med_ret, 2),
+            "profit_factor": pf,
+            "avg_days_held": round(avg_days, 1),
+            "supertrend_score": score,
+        })
+
+        # Group by sector
+        by_sec: Dict[str, List[SupertrendSignalEvent]] = {}
+        for e in all_evs:
+            sec = sector_lookup.get(e.ticker, "Unknown")
+            by_sec.setdefault(sec, []).append(e)
+
+        for sec, sec_evs in by_sec.items():
+            s_tot = len(sec_evs)
+            if s_tot == 0:
+                continue
+            s_rets = np.array([e.target_return for e in sec_evs], dtype=float)
+            s_days = np.array([e.target_days for e in sec_evs], dtype=float)
+            s_wins = s_rets[s_rets > 0]
+            s_losses = s_rets[s_rets < 0]
+            s_tp_hits = sum(1 for e in sec_evs if e.target_outcome == "Target Hit")
+            s_sl_hits = sum(1 for e in sec_evs if e.target_outcome == "Stop Loss")
+            s_timeouts = sum(1 for e in sec_evs if e.target_outcome == "Timeout")
+
+            s_wr = (len(s_wins) / s_tot) * 100.0
+            s_mean = float(np.mean(s_rets))
+            s_med = float(np.median(s_rets))
+            s_gain = float(np.sum(s_wins)) if len(s_wins) > 0 else 0.0
+            s_loss = abs(float(np.sum(s_losses))) if len(s_losses) > 0 else 0.0
+            s_pf = round(s_gain / s_loss, 2) if s_loss > 0 else (99.0 if s_gain > 0 else 0.0)
+            s_avg_days = float(np.mean(s_days))
+            s_score = round((s_wr / 100.0) * min(s_pf, 10.0) * np.log10(s_tot + 1), 2)
+
+            sector_records.append({
+                "sector": sec,
+                "strategy_mode": eval_mode,
+                "tp_multiplier": float(tp_mult),
+                "count": s_tot,
+                "tp_hits": s_tp_hits,
+                "sl_hits": s_sl_hits,
+                "timeouts": s_timeouts,
+                "win_rate": round(s_wr, 1),
+                "mean_return": round(s_mean, 2),
+                "median_return": round(s_med, 2),
+                "profit_factor": s_pf,
+                "avg_days_held": round(s_avg_days, 1),
+                "supertrend_score": s_score,
+            })
+
+    overall_df = pd.DataFrame(overall_records)
+    sector_grid_df = pd.DataFrame(sector_records)
+
+    best_sector_rows = []
+    if not sector_grid_df.empty:
+        for sec, grp in sector_grid_df.groupby("sector"):
+            if sec == "Unknown":
+                continue
+            # Best balanced by composite score (Win Rate * Profit Factor * log10(N))
+            best_score_row = grp.sort_values(
+                by=["supertrend_score", "profit_factor", "mean_return"], ascending=[False, False, False]
+            ).iloc[0]
+            # Best for pure mean return
+            best_ret_row = grp.sort_values(
+                by=["mean_return", "profit_factor"], ascending=[False, False]
+            ).iloc[0]
+            # Best for high win rate
+            best_wr_row = grp.sort_values(
+                by=["win_rate", "profit_factor"], ascending=[False, False]
+            ).iloc[0]
+
+            best_sector_rows.append({
+                "sector": sec,
+                "best_tp_multiplier": best_score_row["tp_multiplier"],
+                "trades_at_best": int(best_score_row["count"]),
+                "win_rate_at_best": best_score_row["win_rate"],
+                "mean_return_at_best": best_score_row["mean_return"],
+                "profit_factor_at_best": best_score_row["profit_factor"],
+                "avg_days_at_best": best_score_row["avg_days_held"],
+                "score_at_best": best_score_row["supertrend_score"],
+                "max_return_tp": best_ret_row["tp_multiplier"],
+                "max_mean_return": best_ret_row["mean_return"],
+                "max_winrate_tp": best_wr_row["tp_multiplier"],
+                "max_win_rate": best_wr_row["win_rate"],
+            })
+
+    best_sector_df = pd.DataFrame(best_sector_rows)
+    if not best_sector_df.empty:
+        best_sector_df.sort_values(by=["score_at_best", "mean_return_at_best"], ascending=[False, False], inplace=True)
+
+    return overall_df, sector_grid_df, best_sector_df
+
 

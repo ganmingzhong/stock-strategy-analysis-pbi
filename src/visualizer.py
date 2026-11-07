@@ -777,3 +777,95 @@ def create_timeline_scatter_plotly(df: pd.DataFrame, return_col: str = "target_r
     )
     return fig
 
+
+def create_tp_sensitivity_plotly(tp_df: pd.DataFrame) -> go.Figure:
+    """Create dual-axis Plotly chart showing Win Rate (%), Mean Return (%), and Profit Factor vs TP Multiplier."""
+    if tp_df.empty:
+        return go.Figure()
+
+    fig = make_subplots(
+        rows=1,
+        cols=2,
+        subplot_titles=(
+            "Win Rate (%) vs Mean Return (%) by TP Multiplier",
+            "Profit Factor & Composite Score by TP Multiplier",
+        ),
+        specs=[[{"secondary_y": True}, {"secondary_y": True}]],
+    )
+
+    x_labels = [f"{v:.2g}R" for v in tp_df["tp_multiplier"]]
+
+    # Left subplot: Win Rate (bars) + Mean Return (line)
+    fig.add_trace(
+        go.Bar(
+            x=x_labels,
+            y=tp_df["win_rate"],
+            name="Win Rate (%)",
+            marker_color="#38bdf8",
+            opacity=0.75,
+            text=[f"{v:.1f}%" for v in tp_df["win_rate"]],
+            textposition="auto",
+        ),
+        row=1,
+        col=1,
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x_labels,
+            y=tp_df["mean_return"],
+            name="Mean Return (%)",
+            mode="lines+markers+text",
+            line=dict(color="#22c55e", width=3),
+            marker=dict(size=9, color="#22c55e"),
+            text=[f"{v:+.2f}%" for v in tp_df["mean_return"]],
+            textposition="top center",
+        ),
+        row=1,
+        col=1,
+        secondary_y=True,
+    )
+
+    # Right subplot: Profit Factor (bars) + Composite Score (line)
+    fig.add_trace(
+        go.Bar(
+            x=x_labels,
+            y=tp_df["profit_factor"],
+            name="Profit Factor",
+            marker_color="#f59e0b",
+            opacity=0.8,
+            text=[f"{v:.2f}" for v in tp_df["profit_factor"]],
+            textposition="auto",
+        ),
+        row=1,
+        col=2,
+        secondary_y=False,
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=x_labels,
+            y=tp_df["supertrend_score"],
+            name="Composite Score",
+            mode="lines+markers",
+            line=dict(color="#a855f7", width=3),
+            marker=dict(size=9, color="#a855f7"),
+        ),
+        row=1,
+        col=2,
+        secondary_y=True,
+    )
+
+    fig.update_yaxes(title_text="Win Rate (%)", row=1, col=1, secondary_y=False)
+    fig.update_yaxes(title_text="Mean Return (%)", row=1, col=1, secondary_y=True)
+    fig.update_yaxes(title_text="Profit Factor", row=1, col=2, secondary_y=False)
+    fig.update_yaxes(title_text="Composite Score", row=1, col=2, secondary_y=True)
+
+    fig.update_layout(
+        template="plotly_dark",
+        height=400,
+        margin=dict(l=20, r=20, t=50, b=30),
+        legend=dict(orientation="h", yanchor="bottom", y=1.08, xanchor="right", x=1),
+    )
+    return fig
+
+

@@ -10,7 +10,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
-from typing import List
+from typing import List, Optional
 
 # Ensure safe stdout encoding on Windows
 if hasattr(sys.stdout, "reconfigure"):
@@ -37,6 +37,7 @@ from src.analysis import (
 )
 from src.config import (
     BENCHMARK_TICKER,
+    CLASSIC_PRIME_2000_2016_TICKERS,
     CROSS_CAP_UNIVERSE,
     DEFAULT_ADX_THRESHOLD,
     DEFAULT_ADX_TREND_LOOKBACK,
@@ -48,6 +49,7 @@ from src.config import (
     DEFAULT_SWING_LOOKBACK,
     DEFAULT_TP_MULTIPLIER,
     HK_TOP_TICKERS,
+    HSI_MAINLAND_TICKERS,
     REFERENCE_49_TICKERS,
     REPORTS_DIR,
     SP100_TICKERS,
@@ -58,17 +60,19 @@ from src.config import (
 from src.data_collector import fetch_batch_stock_prices, fetch_stock_prices
 from src.fundamental_collector import fetch_batch_fundamentals
 from src.supertrend_engine import (
+    analyze_tp_multiplier_sensitivity,
     compare_all_supertrend_strategies,
     detect_supertrend_signals,
     signals_to_dataframe,
 )
-from src.visualizer import generate_signal_candlestick_chart
 
 
 def run_pipeline(
     tickers: List[str],
     strategy_mode: str = "trend",
     period: str = "5y",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
     forward_days: List[int] = DEFAULT_FORWARD_DAYS,
     atr_length: int = DEFAULT_ATR_LENGTH,
     factor: float = DEFAULT_FACTOR,
@@ -85,10 +89,11 @@ def run_pipeline(
 ) -> pd.DataFrame:
     """Run full collection, Supertrend signal detection, fundamental merging, and analysis."""
     strat_meta = SUPERTREND_STRATEGIES.get(strategy_mode, SUPERTREND_STRATEGIES["trend"])
+    window_desc = f"{start_date} -> {end_date}" if (start_date or end_date) else period
     print("=" * 80)
     print(f"[*] Starting Supertrend Quantitative Strategy Analysis")
     print(f"    Strategy Mode: {strat_meta['name']} [{strategy_mode}]")
-    print(f"    Tickers count: {len(tickers)} | History period: {period}")
+    print(f"    Tickers count: {len(tickers)} | Historical Window: {window_desc}")
     print(f"    Forward holding days: {forward_days}")
     print(
         f"    Params: ATR({atr_length}, x{factor}) | EMA({ema_length}) | "
@@ -99,7 +104,13 @@ def run_pipeline(
     # 1. Fetch benchmark SPY for Alpha calculation
     print(f"\n[1/5] Fetching benchmark ({BENCHMARK_TICKER}) data...")
     try:
-        spy_df = fetch_stock_prices(BENCHMARK_TICKER, period=period, force_refresh=force_refresh)
+        spy_df = fetch_stock_prices(
+            BENCHMARK_TICKER,
+            period=period,
+            start=start_date,
+            end=end_date,
+            force_refresh=force_refresh,
+        )
         print(f"      Benchmark {BENCHMARK_TICKER} loaded ({len(spy_df)} bars)")
     except Exception as exc:
         print(f"      [Warning] Could not load benchmark: {exc}")
@@ -112,7 +123,12 @@ def run_pipeline(
             print(f"      [{curr}/{total}] Fetching prices: {ticker}...")
 
     price_dict = fetch_batch_stock_prices(
-        tickers, period=period, force_refresh=force_refresh, progress_callback=price_cb
+        tickers,
+        period=period,
+        start=start_date,
+        end=end_date,
+        force_refresh=force_refresh,
+        progress_callback=price_cb,
     )
     print(f"      Successfully collected prices for {len(price_dict)}/{len(tickers)} tickers.")
 
@@ -146,6 +162,8 @@ def run_pipeline(
             long_only=long_only,
             benchmark_df=spy_df,
             forward_days=forward_days,
+            start_date=start_date,
+            end_date=end_date,
         )
         all_events.extend(events)
 
@@ -302,6 +320,8 @@ def run_pipeline(
         adx_threshold=adx_threshold,
         adx_trend_lookback=adx_trend_lookback,
         long_only=long_only,
+        start_date=start_date,
+        end_date=end_date,
     )
     if not comp_df.empty:
         print("\n" + "=" * 80)
@@ -324,8 +344,45 @@ def run_pipeline(
         comp_df.to_csv(comp_csv, index=False)
         print(f"      Saved 10-strategy benchmark to: {comp_csv}")
 
+    # 6. TP Multiplier Sensitivity & Optimal Sector TP Analysis
+    print(f"\n[6/6] Evaluating TP Multiplier Sensitivity (1.0R to 5.0R) & Optimal Sector TP...")
+    overall_tp_df, sector_tp_grid_df, best_sector_tp_df = analyze_tp_multiplier_sensitivity(
+        price_dict=price_dict,
+        fundamentals_df=fundamentals_df,
+        strategy_mode=strategy_mode,
+        atr_length=atr_length,
+        factor=factor,
+        ema_length=ema_length,
+        swing_lookback=swing_lookback,
+        max_trades=max_trades,
+        adx_threshold=adx_threshold,
+        adx_trend_lookback=adx_trend_lookback,
+        long_only=long_only,
+        start_date=start_date,
+        end_date=end_date,
+    )
+    if not overall_tp_df.empty:
+        print("\n" + "=" * 80)
+        print(f"[*] TP MULTIPLIER IMPACT ON WIN RATE & RETURN ({overall_tp_df['strategy_mode'].iloc[0]})")
+        print("=" * 80)
+        tp_cols = [
+            "tp_multiplier", "count", "tp_hits", "sl_hits", "win_rate",
+            "mean_return", "median_return", "profit_factor", "avg_days_held", "supertrend_score"
+        ]
+        print(overall_tp_df[tp_cols].to_string(index=False))
+        overall_tp_df.to_csv(REPORTS_DIR / "tp_multiplier_overall_sensitivity.csv", index=False)
+
+    if not best_sector_tp_df.empty:
+        print("\n" + "=" * 80)
+        print("[*] OPTIMAL TP MULTIPLIER BY SECTOR")
+        print("=" * 80)
+        print(best_sector_tp_df.to_string(index=False))
+        best_sector_tp_df.to_csv(REPORTS_DIR / "tp_multiplier_optimal_by_sector.csv", index=False)
+        sector_tp_grid_df.to_csv(REPORTS_DIR / "tp_multiplier_sector_grid.csv", index=False)
+
     # Save sample charts
     if save_charts and not merged_df.empty:
+        from src.visualizer import generate_signal_candlestick_chart
         charts_dir = REPORTS_DIR / "charts"
         charts_dir.mkdir(parents=True, exist_ok=True)
         valid_trades = merged_df.dropna(subset=["target_return"]).sort_values(by="target_return", ascending=False)
@@ -374,15 +431,21 @@ def main():
         "--universe",
         type=str,
         default="default",
-        choices=["default", "hk", "sp100", "sp500", "tech", "cross_cap"],
-        help="Predefined ticker universe: 'default' (49 tickers), 'hk' (Top 35 Hong Kong stocks), 'sp100', 'sp500', 'tech', or 'cross_cap'",
+        choices=["default", "prime_2000_2016", "hk", "hsi", "hsi_mainland", "sp100", "sp500", "tech", "cross_cap"],
+        help=(
+            "Predefined ticker universe: 'default' (49 tickers), 'prime_2000_2016' (36 Classic 2000-2016 Prime Stocks), "
+            "'hsi'/'hk' (56 HSI Mainland China + HK stocks), 'hsi_mainland' (50 HSI Mainland China stocks), "
+            "'sp100', 'sp500', 'tech', or 'cross_cap'"
+        ),
     )
     parser.add_argument(
         "--tickers",
         nargs="+",
         help="Custom list of stock ticker symbols (e.g. --tickers AAPL MSFT NVDA)",
     )
-    parser.add_argument("--period", type=str, default="5y", help="Historical price period (e.g. 3y, 5y, 10y)")
+    parser.add_argument("--period", type=str, default="5y", help="Historical price period (e.g. 3y, 5y, 10y, max)")
+    parser.add_argument("--start-date", type=str, default=None, help="Custom start date YYYY-MM-DD (e.g. 2000-01-01)")
+    parser.add_argument("--end-date", type=str, default=None, help="Custom end date YYYY-MM-DD (e.g. 2016-12-31)")
     parser.add_argument(
         "--days",
         nargs="+",
@@ -404,10 +467,23 @@ def main():
 
     args = parser.parse_args()
 
+    start_date_val = args.start_date
+    end_date_val = args.end_date
+    period_val = args.period
+
     if args.tickers:
         ticker_list = [t.upper() for t in args.tickers]
-    elif args.universe == "hk":
+    elif args.universe == "prime_2000_2016":
+        ticker_list = CLASSIC_PRIME_2000_2016_TICKERS
+        if start_date_val is None:
+            start_date_val = "2000-01-01"
+        if end_date_val is None:
+            end_date_val = "2016-12-31"
+        period_val = "max"
+    elif args.universe in ("hk", "hsi"):
         ticker_list = HK_TOP_TICKERS
+    elif args.universe == "hsi_mainland":
+        ticker_list = HSI_MAINLAND_TICKERS
     elif args.universe == "sp100":
         ticker_list = SP100_TICKERS
     elif args.universe == "sp500":
@@ -419,10 +495,15 @@ def main():
     else:
         ticker_list = REFERENCE_49_TICKERS
 
+    if start_date_val or end_date_val:
+        period_val = "max"
+
     run_pipeline(
         tickers=ticker_list,
         strategy_mode=args.strategy,
-        period=args.period,
+        period=period_val,
+        start_date=start_date_val,
+        end_date=end_date_val,
         forward_days=args.days,
         atr_length=args.atr_length,
         factor=args.factor,

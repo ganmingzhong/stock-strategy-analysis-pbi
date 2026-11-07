@@ -8,6 +8,7 @@ Page design and settings modeled after Vegas Chart Analysis.
 from __future__ import annotations
 
 import sys
+from datetime import date
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -35,6 +36,7 @@ from src.analysis import (
 )
 from src.config import (
     BENCHMARK_TICKER,
+    CLASSIC_PRIME_2000_2016_TICKERS,
     CROSS_CAP_UNIVERSE,
     DEFAULT_ADX_THRESHOLD,
     DEFAULT_ADX_TREND_LOOKBACK,
@@ -46,6 +48,7 @@ from src.config import (
     DEFAULT_SWING_LOOKBACK,
     DEFAULT_TP_MULTIPLIER,
     HK_TOP_TICKERS,
+    HSI_MAINLAND_TICKERS,
     REFERENCE_49_TICKERS,
     REPORTS_DIR,
     SP100_TICKERS,
@@ -56,6 +59,7 @@ from src.config import (
 from src.data_collector import fetch_batch_stock_prices, fetch_stock_prices
 from src.fundamental_collector import fetch_batch_fundamentals
 from src.supertrend_engine import (
+    analyze_tp_multiplier_sensitivity,
     compare_all_supertrend_strategies,
     detect_supertrend_signals,
     signals_to_dataframe,
@@ -70,6 +74,7 @@ from src.visualizer import (
     create_sector_bar_chart_plotly,
     create_strategy_comparison_plotly,
     create_timeline_scatter_plotly,
+    create_tp_sensitivity_plotly,
     create_yearly_bar_chart_plotly,
     generate_signal_candlestick_chart,
 )
@@ -131,7 +136,9 @@ universe_option = st.sidebar.selectbox(
     "Stock Universe",
     [
         "Reference 49 Stocks (Chart Pattern Recognition)",
-        "Top 35 Hong Kong Stocks (Hang Seng Blue Chips & Tech)",
+        "Classic Prime Era (2000–2016 Reliability Validation - 36 Stocks)",
+        "Hang Seng Index (HSI) Top 56 Stocks (Mainland China + HK)",
+        "HSI Mainland China Leaders Only (50 H-Shares, Red Chips & Tech)",
         "S&P 100 Index (Top 100 US Blue Chips)",
         "Expanded Technology Focus (Semis, Software, Hardware)",
         "Full S&P 500 Index (500+ Stocks)",
@@ -144,8 +151,12 @@ universe_option = st.sidebar.selectbox(
 
 if universe_option == "Reference 49 Stocks (Chart Pattern Recognition)":
     selected_tickers = REFERENCE_49_TICKERS
-elif universe_option == "Top 35 Hong Kong Stocks (Hang Seng Blue Chips & Tech)":
+elif universe_option == "Classic Prime Era (2000–2016 Reliability Validation - 36 Stocks)":
+    selected_tickers = CLASSIC_PRIME_2000_2016_TICKERS
+elif universe_option == "Hang Seng Index (HSI) Top 56 Stocks (Mainland China + HK)":
     selected_tickers = HK_TOP_TICKERS
+elif universe_option == "HSI Mainland China Leaders Only (50 H-Shares, Red Chips & Tech)":
+    selected_tickers = HSI_MAINLAND_TICKERS
 elif universe_option == "S&P 100 Index (Top 100 US Blue Chips)":
     selected_tickers = SP100_TICKERS
 elif universe_option == "Expanded Technology Focus (Semis, Software, Hardware)":
@@ -183,8 +194,44 @@ st.sidebar.caption(f"📌 *{selected_strategy_meta['description']}*")
 
 # Backtest & Indicator Parameters
 st.sidebar.markdown("---")
+st.sidebar.subheader("📅 Historical Window & Date Filter")
+is_prime_2000_universe = (
+    universe_option == "Classic Prime Era (2000–2016 Reliability Validation - 36 Stocks)"
+)
+use_custom_dates = st.sidebar.checkbox(
+    "Enable Custom Start / End Date Filter",
+    value=is_prime_2000_universe,
+    key=f"use_custom_dates_{'prime' if is_prime_2000_universe else 'std'}",
+    help="Filter signal detection & exits strictly within a historical window (pre-start warmup bars are automatically included for EMA200).",
+)
+
+if use_custom_dates:
+    d_col1, d_col2 = st.sidebar.columns(2)
+    with d_col1:
+        start_dt_input = st.date_input(
+            "Start Date",
+            value=date(2000, 1, 1),
+            min_value=date(1985, 1, 1),
+            max_value=date.today(),
+        )
+    with d_col2:
+        end_dt_input = st.date_input(
+            "End Date",
+            value=date(2016, 12, 31) if is_prime_2000_universe else date.today(),
+            min_value=date(1985, 1, 2),
+            max_value=date.today(),
+        )
+    start_date_str = start_dt_input.strftime("%Y-%m-%d")
+    end_date_str = end_dt_input.strftime("%Y-%m-%d")
+    period_choice = "max"
+    st.sidebar.caption(f"🔎 Active Window: **{start_date_str}** → **{end_date_str}** (with EMA200 warmup)")
+else:
+    start_date_str = None
+    end_date_str = None
+    period_choice = st.sidebar.selectbox("Historical Price Period", ["3y", "5y", "10y", "max"], index=1)
+
+st.sidebar.markdown("---")
 st.sidebar.subheader("📐 Supertrend & EMA Settings")
-period_choice = st.sidebar.selectbox("Historical Price Period", ["3y", "5y", "10y", "max"], index=1)
 atr_length_choice = st.sidebar.slider("Supertrend ATR Period", min_value=5, max_value=30, value=DEFAULT_ATR_LENGTH, step=1)
 factor_choice = st.sidebar.slider("Supertrend Factor / Multiplier", min_value=1.0, max_value=6.0, value=float(DEFAULT_FACTOR), step=0.1)
 ema_length_choice = st.sidebar.slider("EMA Baseline Length", min_value=20, max_value=300, value=DEFAULT_EMA_LENGTH, step=10)
@@ -298,7 +345,13 @@ def execute_supertrend_scan(show_progress: bool = False) -> None:
     try:
         if status_text:
             status_text.text(f"Fetching benchmark {BENCHMARK_TICKER} data...")
-        spy_df = fetch_stock_prices(BENCHMARK_TICKER, period=period_choice, force_refresh=force_refresh)
+        spy_df = fetch_stock_prices(
+            BENCHMARK_TICKER,
+            period=period_choice,
+            start=start_date_str,
+            end=end_date_str,
+            force_refresh=force_refresh,
+        )
         st.session_state["spy_df"] = spy_df
         if progress_bar:
             progress_bar.progress(10)
@@ -315,6 +368,8 @@ def execute_supertrend_scan(show_progress: bool = False) -> None:
         price_dict = fetch_batch_stock_prices(
             selected_tickers,
             period=period_choice,
+            start=start_date_str,
+            end=end_date_str,
             force_refresh=force_refresh,
             progress_callback=p_cb if show_progress else None,
         )
@@ -357,6 +412,8 @@ def execute_supertrend_scan(show_progress: bool = False) -> None:
                 trade_count_logic=trade_count_logic_choice,
                 benchmark_df=spy_df,
                 forward_days=forward_days_selected,
+                start_date=start_date_str,
+                end_date=end_date_str,
             )
             all_events.extend(evs)
 
@@ -388,6 +445,8 @@ def execute_supertrend_scan(show_progress: bool = False) -> None:
 current_signature = (
     tuple(selected_tickers),
     period_choice,
+    start_date_str,
+    end_date_str,
     selected_strategy_key,
     atr_length_choice,
     factor_choice,
@@ -410,7 +469,7 @@ elif st.session_state["price_dict"] and st.session_state.get("last_run_signature
     with st.spinner(f"Updating signals for {selected_strategy_meta['name']}..."):
         execute_supertrend_scan(show_progress=False)
         st.session_state["last_run_signature"] = current_signature
-elif st.session_state["merged_df"].empty:
+elif st.session_state["merged_df"].empty or not st.session_state["price_dict"]:
     # Auto-load from local SQLite cache on first launch if available
     with st.spinner("Loading cached stock data and running initial Supertrend strategy scan..."):
         execute_supertrend_scan(show_progress=False)
@@ -418,6 +477,7 @@ elif st.session_state["merged_df"].empty:
 
 df = st.session_state.get("merged_df", pd.DataFrame())
 price_dict = st.session_state.get("price_dict", {})
+fund_df = st.session_state.get("fund_df", pd.DataFrame())
 
 if is_strategy_exit_mode:
     active_df = df
@@ -670,6 +730,8 @@ with tab1:
                 adx_trend_lookback=adx_lookback_choice,
                 long_only=long_only_choice,
                 trade_count_logic=trade_count_logic_choice,
+                start_date=start_date_str,
+                end_date=end_date_str,
             )
         if not comp_df.empty:
             st.session_state["strategy_comp_df"] = comp_df
@@ -1242,7 +1304,12 @@ with tab_opt:
                 t_price_df = price_dict.get(sel_ticker)
                 if t_price_df is None or t_price_df.empty:
                     with st.spinner(f"Fetching historical prices for {sel_ticker}..."):
-                        t_price_df = fetch_stock_prices(sel_ticker, period=period_choice)
+                        t_price_df = fetch_stock_prices(
+                        sel_ticker,
+                        period=period_choice,
+                        start=start_date_str,
+                        end=end_date_str,
+                    )
 
                 if not t_price_df.empty:
                     opt_chart_fig = generate_signal_candlestick_chart(
@@ -1372,6 +1439,119 @@ with tab2:
         )
         fig_box.update_layout(showlegend=False, xaxis_title="Sector", yaxis_title="Return (%)")
         st.plotly_chart(fig_box, use_container_width=True)
+
+        # TP Multiplier Sensitivity & Optimal Sector TP Section
+        st.markdown("---")
+        st.subheader("🎯 TP Multiplier Sensitivity & Optimal Value by Sector (1.0R – 5.0R)")
+        st.markdown(
+            "Analyze how varying the **Take-Profit Multiplier (`TP = Entry + TP_Multiplier × Risk`)** "
+            "impacts **Win Rate**, **Mean Return**, and **Profit Factor**, and discover the most suitable "
+            "TP Multiplier for each GICS Sector:"
+        )
+        if price_dict:
+            sec_lookup_df = (
+                fund_df
+                if not fund_df.empty
+                else (
+                    active_df[["ticker", "sector"]].drop_duplicates()
+                    if "sector" in active_df.columns
+                    else pd.DataFrame()
+                )
+            )
+            with st.spinner("Evaluating TP Multiplier sensitivity (1.0R to 5.0R) across all sectors..."):
+                overall_tp_df, sector_tp_grid_df, best_sector_tp_df = analyze_tp_multiplier_sensitivity(
+                    price_dict=price_dict,
+                    fundamentals_df=sec_lookup_df,
+                    strategy_mode=selected_strategy_key,
+                    atr_length=atr_length_choice,
+                    factor=factor_choice,
+                    ema_length=ema_length_choice,
+                    swing_lookback=swing_lookback_choice,
+                    max_trades=max_trades_choice,
+                    adx_threshold=adx_threshold_choice,
+                    adx_trend_lookback=adx_lookback_choice,
+                    long_only=long_only_choice,
+                    trade_count_logic=trade_count_logic_choice,
+                    start_date=start_date_str,
+                    end_date=end_date_str,
+                )
+
+            if not overall_tp_df.empty:
+                tp_fig = create_tp_sensitivity_plotly(overall_tp_df)
+                st.plotly_chart(tp_fig, use_container_width=True)
+
+                tp_c1, tp_c2 = st.columns([1.15, 1])
+                with tp_c1:
+                    st.markdown("##### 🏆 Recommended TP Multiplier per Sector")
+                    if not best_sector_tp_df.empty:
+                        disp_best_sec = best_sector_tp_df.rename(
+                            columns={
+                                "sector": "Sector",
+                                "best_tp_multiplier": "Best Balanced TP (R)",
+                                "trades_at_best": "Trades",
+                                "win_rate_at_best": "Win Rate (%)",
+                                "mean_return_at_best": "Mean Return (%)",
+                                "profit_factor_at_best": "Profit Factor",
+                                "avg_days_at_best": "Avg Days",
+                                "score_at_best": "Score",
+                                "max_return_tp": "Max Return TP (R)",
+                                "max_mean_return": "Max Mean Ret (%)",
+                                "max_winrate_tp": "Max WR TP (R)",
+                                "max_win_rate": "Max WR (%)",
+                            }
+                        )
+                        st.dataframe(
+                            disp_best_sec.style.background_gradient(subset=["Win Rate (%)"], cmap="Greens")
+                            .background_gradient(subset=["Profit Factor"], cmap="YlOrRd")
+                            .format({
+                                "Best Balanced TP (R)": "{:.2g}R",
+                                "Win Rate (%)": "{:.1f}%",
+                                "Mean Return (%)": "{:+.2f}%",
+                                "Profit Factor": "{:.2f}",
+                                "Avg Days": "{:.1f}d",
+                                "Score": "{:.2f}",
+                                "Max Return TP (R)": "{:.2g}R",
+                                "Max Mean Ret (%)": "{:+.2f}%",
+                                "Max WR TP (R)": "{:.2g}R",
+                                "Max WR (%)": "{:.1f}%",
+                            }),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+                with tp_c2:
+                    st.markdown("##### 📈 Overall Portfolio Sensitivity Table (1.0R – 5.0R)")
+                    disp_ov_tp = overall_tp_df[[
+                        "tp_multiplier", "count", "tp_hits", "sl_hits", "win_rate",
+                        "mean_return", "median_return", "profit_factor", "avg_days_held", "supertrend_score"
+                    ]].rename(
+                        columns={
+                            "tp_multiplier": "TP Multiplier",
+                            "count": "Trades",
+                            "tp_hits": "🟢 TP Hits",
+                            "sl_hits": "🔴 SL Hits",
+                            "win_rate": "Win Rate (%)",
+                            "mean_return": "Mean Return (%)",
+                            "median_return": "Median Ret (%)",
+                            "profit_factor": "Profit Factor",
+                            "avg_days_held": "Avg Days",
+                            "supertrend_score": "Score",
+                        }
+                    )
+                    st.dataframe(
+                        disp_ov_tp.style.background_gradient(subset=["Win Rate (%)"], cmap="Greens")
+                        .background_gradient(subset=["Profit Factor"], cmap="YlOrRd")
+                        .format({
+                            "TP Multiplier": "{:.2g}R",
+                            "Win Rate (%)": "{:.1f}%",
+                            "Mean Return (%)": "{:+.2f}%",
+                            "Median Ret (%)": "{:+.2f}%",
+                            "Profit Factor": "{:.2f}",
+                            "Avg Days": "{:.1f}d",
+                            "Score": "{:.2f}",
+                        }),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
 
 # ----------------- TAB 3: TIME & SEASONALITY ANALYSIS -----------------
 with tab3:
@@ -1662,7 +1842,12 @@ with tab6:
 
         t_price_df = price_dict.get(selected_ticker)
         if t_price_df is None or t_price_df.empty:
-            t_price_df = fetch_stock_prices(selected_ticker, period=period_choice)
+            t_price_df = fetch_stock_prices(
+                selected_ticker,
+                period=period_choice,
+                start=start_date_str,
+                end=end_date_str,
+            )
 
         if not t_price_df.empty:
             chart_fig = generate_signal_candlestick_chart(

@@ -1,7 +1,7 @@
 strategy_key,strategy_name,short_name,entry_mode,exit_mode,count,wins,losses,timeouts,win_rate,mean_return,median_return,profit_factor,avg_days_held,supertrend_score
-adx_tp,6. Supertrend + EMA200 + ADX >= Threshold (Swing TP/SL Exit),ADX Anytime (TP/SL Exit),adx_anytime,tp,594,295,298,26,49.7,5.63,-0.09,2.21,78.9,3.05
-adx_uptrend_tp,8. Supertrend + EMA200 + ADX Rising (Swing TP/SL Exit),ADX Rising (TP/SL Exit),adx_uptrend,tp,583,285,297,26,48.9,5.57,-2.59,2.17,79.0,2.93
-cross_tp,10. Supertrend / EMA200 Cross Entry (Swing TP/SL Exit),ST/EMA200 Cross (TP/SL Exit),cross,tp,696,325,371,30,46.7,4.76,-3.02,1.99,70.3,2.64
+adx_tp,6. Supertrend + EMA200 + ADX >= Threshold (Swing TP/SL Exit),ADX Anytime (TP/SL Exit),adx_anytime,tp,594,295,298,26,49.7,5.64,-0.09,2.21,78.9,3.05
+adx_uptrend_tp,8. Supertrend + EMA200 + ADX Rising (Swing TP/SL Exit),ADX Rising (TP/SL Exit),adx_uptrend,tp,583,285,297,26,48.9,5.58,-2.59,2.18,79.1,2.95
+cross_tp,10. Supertrend / EMA200 Cross Entry (Swing TP/SL Exit),ST/EMA200 Cross (TP/SL Exit),cross,tp,696,325,371,30,46.7,4.77,-3.02,1.99,70.4,2.64
 adx_uptrend,7. Supertrend + EMA200 + ADX Rising (Trend Change Exit),ADX Rising (Trend Exit),adx_uptrend,trend,677,303,374,5,44.8,2.96,-1.16,2.05,36.8,2.6
 cross_trend,9. Supertrend / EMA200 Cross Entry (Trend Change Exit),ST/EMA200 Cross (Trend Exit),cross,trend,901,408,493,10,45.3,2.83,-1.24,1.92,37.9,2.57
 adx_trend,5. Supertrend + EMA200 + ADX >= Threshold (Trend Change Exit),ADX Anytime (Trend Exit),adx_anytime,trend,702,311,391,6,44.3,2.75,-1.35,1.94,36.6,2.45

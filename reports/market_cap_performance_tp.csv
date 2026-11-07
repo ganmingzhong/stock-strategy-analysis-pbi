@@ -1,0 +1,3 @@
+cap_category,count,win_rate,mean_return,median_return,std_return,profit_factor,avg_mfe,avg_mae,max_return,min_return,target_hits,stop_hits,timeouts,target_hit_rate,stop_rate,timeout_rate,avg_days_to_target
+Mega Cap (>$200B),344,47.4,3.73,-4.0,15.38,1.78,7.09,-6.47,72.27,-33.77,157,177,10,45.6,51.5,2.9,61.4
+Large Cap ($10B-$200B),49,40.8,1.5,-5.07,13.85,1.28,6.73,-6.23,32.49,-23.55,20,28,1,40.8,57.1,2.0,63.7

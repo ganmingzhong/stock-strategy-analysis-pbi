@@ -1,0 +1,9 @@
+sector,best_tp_multiplier,trades_at_best,win_rate_at_best,mean_return_at_best,profit_factor_at_best,avg_days_at_best,score_at_best,max_return_tp,max_mean_return,max_winrate_tp,max_win_rate
+Consumer Defensive,1.0,45,73.3,2.86,2.72,30.5,3.32,5.0,8.78,1.0,73.3
+Financial Services,1.25,66,65.2,3.73,2.47,34.4,2.94,5.0,11.01,1.0,68.2
+Communication Services,1.5,53,58.5,4.27,2.16,41.0,2.19,4.0,8.33,1.0,64.3
+Technology,5.0,101,35.6,12.81,2.75,118.5,1.97,5.0,12.81,1.0,58.6
+Industrials,2.5,25,48.0,3.74,1.75,41.6,1.19,5.0,8.19,1.25,57.7
+Healthcare,4.0,46,34.8,4.13,1.78,119.8,1.04,4.0,4.13,1.0,47.5
+Consumer Cyclical,5.0,26,23.1,7.19,1.91,60.2,0.63,5.0,7.19,1.0,41.4
+Energy,5.0,10,20.0,6.31,1.99,125.9,0.41,5.0,6.31,2.0,30.8
