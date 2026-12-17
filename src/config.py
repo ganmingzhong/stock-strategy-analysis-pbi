@@ -135,6 +135,39 @@ SUPERTREND_STRATEGIES = {
             "Exits via Swing-based Take-Profit and Stop-Loss levels."
         ),
     },
+    "ema_cross_30pct_flip_trend": {
+        "name": "11. EMA200 Cross + 30% Cumulative Gain → Supertrend Flip (Trend Change Exit)",
+        "short_name": "EMA200 +30% Ignition → Flip (Trend Exit)",
+        "entry_mode": "flip",
+        "exit_mode": "trend",
+        "default_min_wave_gain_pct": 30.0,
+        "description": (
+            "After price crosses EMA200, waits until the stock cumulatively gains >= +30% from the EMA200 crossover price "
+            "to confirm institutional trend ignition, then enters on Supertrend green flips and exits on trend change."
+        ),
+    },
+    "ema_cross_30pct_flip_tp": {
+        "name": "12. EMA200 Cross + 30% Cumulative Gain → Supertrend Flip (Swing TP/SL Exit)",
+        "short_name": "EMA200 +30% Ignition → Flip (TP/SL Exit)",
+        "entry_mode": "flip",
+        "exit_mode": "tp",
+        "default_min_wave_gain_pct": 30.0,
+        "description": (
+            "After price crosses EMA200, waits until the stock cumulatively gains >= +30% from the EMA200 crossover price, "
+            "then enters on the next Supertrend green pullback flip above EMA200 and exits via Swing TP/SL."
+        ),
+    },
+    "ema_cross_30pct_adx_tp": {
+        "name": "13. EMA200 Cross + 30% Cumulative Gain → Supertrend + ADX (Swing TP/SL Exit)",
+        "short_name": "EMA200 +30% Ignition → ADX (TP/SL Exit)",
+        "entry_mode": "adx_anytime",
+        "exit_mode": "tp",
+        "default_min_wave_gain_pct": 30.0,
+        "description": (
+            "After price crosses EMA200, waits until the stock cumulatively gains >= +30% from the EMA200 crossover price "
+            "before activating Strategy #6 (Supertrend + EMA200 + ADX >= Threshold, Swing TP/SL Exit)."
+        ),
+    },
 }
 
 # Reference 49 tickers from the Chart Pattern Recognition / Vegas Chart Analysis project

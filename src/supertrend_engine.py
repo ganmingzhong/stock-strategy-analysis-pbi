@@ -71,6 +71,8 @@ class SupertrendSignalEvent:
     exit_prices: Dict[int, Optional[float]]
     benchmark_returns: Dict[int, Optional[float]]
     alpha_returns: Dict[int, Optional[float]]
+    trade_count_in_wave: int = 1
+    days_below_ema200_before_cross: int = 0
 
 
 def _rma_array(values: np.ndarray, length: int) -> np.ndarray:
@@ -223,7 +225,7 @@ def calculate_supertrend_indicators(
     return data
 
 
-def resolve_supertrend_mode(strategy_mode: str) -> Dict[str, str]:
+def resolve_supertrend_mode(strategy_mode: str) -> Dict[str, Any]:
     """Resolve strategy mode key into entry_mode and exit_mode (excluding weekly EMA filter strategies)."""
     mode = str(strategy_mode or "trend").strip().lower()
     if mode not in SUPERTREND_STRATEGIES:
@@ -235,6 +237,7 @@ def resolve_supertrend_mode(strategy_mode: str) -> Dict[str, str]:
         "exit_mode": meta["exit_mode"],
         "name": meta["name"],
         "short_name": meta["short_name"],
+        "default_min_wave_gain_pct": float(meta.get("default_min_wave_gain_pct", 0.0)),
     }
 
 
@@ -258,8 +261,14 @@ def detect_supertrend_signals(
     forward_days: List[int] = DEFAULT_FORWARD_DAYS,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    short_tp_multiplier: Optional[float] = None,
+    short_max_trades: Optional[int] = None,
+    min_wave_gain_pct: Optional[float] = None,
+    skip_wave_gain_max_days_below: int = 0,
 ) -> List[SupertrendSignalEvent]:
     """Execute the exact Supertrend strategy rules from Stock Market Analysis and return signal/trade events."""
+    eff_short_tp_multiplier = float(short_tp_multiplier) if short_tp_multiplier is not None else float(tp_multiplier)
+    eff_short_max_trades = int(short_max_trades) if short_max_trades is not None else int(max_trades)
     min_rows = max(ema_length, swing_lookback, atr_length) + 5
     if df is None or df.empty:
         return []
@@ -275,6 +284,12 @@ def detect_supertrend_signals(
     mode_cfg = resolve_supertrend_mode(strategy_mode)
     entry_mode = mode_cfg["entry_mode"]
     exit_mode = mode_cfg["exit_mode"]
+    eff_min_wave_gain_pct = (
+        float(min_wave_gain_pct)
+        if min_wave_gain_pct is not None
+        else float(mode_cfg.get("default_min_wave_gain_pct", 0.0))
+    )
+    eff_skip_max_days = max(0, int(skip_wave_gain_max_days_below or 0))
 
     req_logic = str(trade_count_logic or "legacy").strip().lower()
     if req_logic not in {"legacy", "reset_on_ema_cross"}:
@@ -320,6 +335,20 @@ def detect_supertrend_signals(
     crossed_below[0] = False
     ema_breakthru = crossed_above | crossed_below
 
+    # Track consecutive trading days spent below EMA200 immediately before each bullish EMA200 crossover
+    days_below_ema200_before_cross_arr = np.zeros(n, dtype=int)
+    _consec_below_ema = 0
+    _last_cross_days_below = 0
+    for _j in range(n):
+        if crossed_above[_j]:
+            _last_cross_days_below = _consec_below_ema
+            _consec_below_ema = 0
+        elif pd.notna(close_vals[_j]) and pd.notna(ema_vals[_j]) and close_vals[_j] <= ema_vals[_j]:
+            _consec_below_ema += 1
+        else:
+            _consec_below_ema = 0
+        days_below_ema200_before_cross_arr[_j] = _last_cross_days_below
+
     prev_supertrend = np.roll(supertrend_vals, 1)
     prev_supertrend[0] = supertrend_vals[0]
     supertrend_crossed_above_ema = (supertrend_vals > ema_vals) & (prev_supertrend <= prev_ema)
@@ -337,8 +366,8 @@ def detect_supertrend_signals(
     recent_trend_change = trend_changed | prev_trend_changed
     valid_cross_bar = stable_direction & (~recent_trend_change)
 
-    supertrend_crossed_above_ema &= valid_cross_bar
-    supertrend_crossed_below_ema &= valid_cross_bar
+    supertrend_crossed_above_ema &= valid_cross_bar & (direction == 1) & (close_vals > ema_vals)
+    supertrend_crossed_below_ema &= valid_cross_bar & (direction == -1) & (close_vals < ema_vals)
     supertrend_ema_cross = supertrend_crossed_above_ema | supertrend_crossed_below_ema
 
     # Warm-up start index
@@ -383,6 +412,43 @@ def detect_supertrend_signals(
         else:
             awaiting_cross_entry = False
 
+    # Initialize post-EMA200 cross wave gain tracker (for eff_min_wave_gain_pct > 0, e.g. +30% wave ignition rule)
+    wave_cross_price = float(close_vals[max(start_idx - 1, 0)])
+    wave_max_gain_pct = 0.0
+    wave_unlocked = (eff_min_wave_gain_pct <= 0.0)
+    prior_bull_wave_unlocked = False
+    if eff_min_wave_gain_pct > 0.0 and start_idx > 1:
+        _w_start = max(ema_length, 1)
+        if _w_start < start_idx and close_vals[_w_start - 1] > 0:
+            wave_cross_price = float(close_vals[_w_start - 1])
+        for _j in range(_w_start, start_idx):
+            _cj = close_vals[_j]
+            _bhj = high_vals[_j]
+            _blj = low_vals[_j]
+            _e2j = ema_vals[_j]
+            if crossed_below[_j] and pd.notna(_cj) and _cj > 0:
+                prior_bull_wave_unlocked = wave_unlocked
+                wave_cross_price = float(_cj)
+                wave_max_gain_pct = 0.0
+                wave_unlocked = False
+            elif crossed_above[_j] and pd.notna(_cj) and _cj > 0:
+                wave_cross_price = float(_cj)
+                wave_max_gain_pct = 0.0
+                wave_unlocked = (
+                    eff_skip_max_days > 0
+                    and prior_bull_wave_unlocked
+                    and int(days_below_ema200_before_cross_arr[_j]) <= eff_skip_max_days
+                )
+            elif wave_cross_price > 0 and pd.notna(_e2j) and pd.notna(_cj):
+                if _cj >= _e2j:
+                    _g = ((max(float(_cj), float(_bhj)) - wave_cross_price) / wave_cross_price) * 100.0
+                else:
+                    _g = ((wave_cross_price - min(float(_cj), float(_blj))) / wave_cross_price) * 100.0
+                if _g > wave_max_gain_pct:
+                    wave_max_gain_pct = _g
+                if wave_max_gain_pct >= eff_min_wave_gain_pct:
+                    wave_unlocked = True
+
     for i in range(start_idx, n):
         c = close_vals[i]
         o = open_vals[i]
@@ -402,6 +468,36 @@ def detect_supertrend_signals(
         if entry_mode == "cross" and (just_turned_green or just_turned_red):
             cross_line_trade_taken = False
 
+        # Reset post-EMA200 wave gain tracker whenever price crosses EMA200
+        if crossed_below[i] and pd.notna(c) and c > 0:
+            prior_bull_wave_unlocked = wave_unlocked
+            wave_cross_price = float(c)
+            wave_max_gain_pct = 0.0
+            wave_unlocked = (eff_min_wave_gain_pct <= 0.0)
+        elif crossed_above[i] and pd.notna(c) and c > 0:
+            wave_cross_price = float(c)
+            wave_max_gain_pct = 0.0
+            if eff_min_wave_gain_pct <= 0.0:
+                wave_unlocked = True
+            elif (
+                eff_skip_max_days > 0
+                and prior_bull_wave_unlocked
+                and int(days_below_ema200_before_cross_arr[i]) <= eff_skip_max_days
+            ):
+                # Short dip below EMA200 (<= eff_skip_max_days) AFTER an already-confirmed +30% wave: stay unlocked!
+                wave_unlocked = True
+            else:
+                wave_unlocked = False
+        elif eff_min_wave_gain_pct > 0.0 and wave_cross_price > 0 and pd.notna(e2):
+            if c >= e2:
+                cur_gain = ((max(float(c), float(bh)) - wave_cross_price) / wave_cross_price) * 100.0
+            else:
+                cur_gain = ((wave_cross_price - min(float(c), float(bl))) / wave_cross_price) * 100.0
+            if cur_gain > wave_max_gain_pct:
+                wave_max_gain_pct = cur_gain
+            if wave_max_gain_pct >= eff_min_wave_gain_pct:
+                wave_unlocked = True
+
         reset_breakthru = supertrend_ema_cross[i] if entry_mode == "cross" else ema_breakthru[i]
         can_reset_trade_window = (position == 0 and pending_entry is None)
         can_reset_on_cross = (effective_trade_count_logic == "reset_on_ema_cross" and entry_mode != "cross")
@@ -416,13 +512,13 @@ def detect_supertrend_signals(
                     elif supertrend_crossed_below_ema[i]:
                         required_cross_side = "short"
 
-        if (
-            entry_mode == "cross"
-            and pending_entry is not None
-            and pending_entry.get("is_cross_entry")
-            and (just_turned_green or just_turned_red)
-        ):
-            pending_entry = None
+        if entry_mode == "cross" and pending_entry is not None:
+            if pending_entry.get("is_cross_entry") and (just_turned_green or just_turned_red):
+                pending_entry = None
+            elif pending_entry["side"] == "long" and (d_cur != 1 or pd.isna(e2) or pd.isna(st) or o <= e2 or c <= e2 or st <= e2):
+                pending_entry = None
+            elif pending_entry["side"] == "short" and (d_cur != -1 or pd.isna(e2) or pd.isna(st) or o >= e2 or c >= e2 or st >= e2):
+                pending_entry = None
 
         # Fill pending entry on current bar open
         if pending_entry is not None and position == 0:
@@ -460,6 +556,9 @@ def detect_supertrend_signals(
                         }
                         if pending_entry.get("count_toward_max", True):
                             trade_count += 1
+                            current_trade["trade_count_in_wave"] = int(trade_count)
+                        else:
+                            current_trade["trade_count_in_wave"] = 0
                         if pending_entry.get("is_cross_entry"):
                             awaiting_cross_entry = False
                         if entry_mode == "cross":
@@ -470,7 +569,7 @@ def detect_supertrend_signals(
                         position = -1
                         entry_price = fill_price
                         qty = fill_qty
-                        tp_price = fill_price - (tp_multiplier * risk) if exit_mode == "tp" else None
+                        tp_price = fill_price - (eff_short_tp_multiplier * risk) if exit_mode == "tp" else None
                         sl_price = float(swing_high[sig_i]) if exit_mode == "tp" else None
                         current_trade = {
                             "signal_bar_idx": sig_i,
@@ -492,6 +591,9 @@ def detect_supertrend_signals(
                         }
                         if pending_entry.get("count_toward_max", True):
                             trade_count += 1
+                            current_trade["trade_count_in_wave"] = int(trade_count)
+                        else:
+                            current_trade["trade_count_in_wave"] = 0
                         if pending_entry.get("is_cross_entry"):
                             awaiting_cross_entry = False
                         if entry_mode == "cross":
@@ -635,10 +737,12 @@ def detect_supertrend_signals(
         base_ok = (
             position == 0
             and pending_entry is None
+            and wave_unlocked
             and (exit_mode == "trend" or not np.isnan(swing_low[i]))
             and (exit_mode == "trend" or not np.isnan(swing_high[i]))
         )
-        limited_base_ok = base_ok and (trade_count < max_trades)
+        limited_long_base_ok = base_ok and (trade_count < max_trades)
+        limited_short_base_ok = base_ok and (trade_count < eff_short_max_trades)
 
         if entry_mode == "cross":
             cross_long_cond = (
@@ -646,6 +750,9 @@ def detect_supertrend_signals(
                 and supertrend_crossed_above_ema[i]
                 and not just_turned_green
                 and not just_turned_red
+                and d_cur == 1
+                and c > e2
+                and o > e2
                 and pd.notna(st)
                 and pd.notna(e2)
                 and st > e2
@@ -658,6 +765,9 @@ def detect_supertrend_signals(
                 and supertrend_crossed_below_ema[i]
                 and not just_turned_green
                 and not just_turned_red
+                and d_cur == -1
+                and c < e2
+                and o < e2
                 and pd.notna(st)
                 and pd.notna(e2)
                 and st < e2
@@ -675,7 +785,7 @@ def detect_supertrend_signals(
                 and pd.notna(e2)
                 and st > e2
                 and (exit_mode == "trend" or (c - swing_low[i]) > 0)
-                and limited_base_ok
+                and limited_long_base_ok
             )
             trend_short_cond = (
                 not cross_line_trade_taken
@@ -689,7 +799,7 @@ def detect_supertrend_signals(
                 and pd.notna(e2)
                 and st < e2
                 and (exit_mode == "trend" or (swing_high[i] - c) > 0)
-                and limited_base_ok
+                and limited_short_base_ok
             )
 
             if cross_long_cond:
@@ -740,7 +850,7 @@ def detect_supertrend_signals(
                 and supertrend_above_ema
                 and adx_cur >= adx_threshold
                 and adx_uptrend_ok
-                and limited_base_ok
+                and limited_long_base_ok
             )
             short_cond = (
                 d_cur == -1
@@ -748,7 +858,7 @@ def detect_supertrend_signals(
                 and supertrend_below_ema
                 and adx_cur >= adx_threshold
                 and adx_uptrend_ok
-                and limited_base_ok
+                and limited_short_base_ok
             )
 
             if long_cond:
@@ -782,6 +892,7 @@ def detect_supertrend_signals(
                         "swing_high": float(swing_high[i]) if pd.notna(swing_high[i]) else None,
                     }
                     trade_count += 1
+                    current_trade["trade_count_in_wave"] = int(trade_count)
             elif short_cond and not long_only:
                 trade_equity = equity
                 entry_price = float(c)
@@ -790,7 +901,7 @@ def detect_supertrend_signals(
                 can_enter = exit_mode == "trend" or (pd.notna(risk) and risk > 0)
                 if qty > 0 and can_enter:
                     position = -1
-                    tp_price = entry_price - (tp_multiplier * risk) if exit_mode == "tp" else None
+                    tp_price = entry_price - (eff_short_tp_multiplier * risk) if exit_mode == "tp" else None
                     sl_price = float(swing_high[i]) if exit_mode == "tp" else None
                     current_trade = {
                         "signal_bar_idx": i,
@@ -813,6 +924,7 @@ def detect_supertrend_signals(
                         "swing_high": float(swing_high[i]) if pd.notna(swing_high[i]) else None,
                     }
                     trade_count += 1
+                    current_trade["trade_count_in_wave"] = int(trade_count)
 
         elif entry_mode == "flip_no_ema":
             long_cond = (
@@ -822,7 +934,7 @@ def detect_supertrend_signals(
                 and pd.notna(st)
                 and pd.notna(e2)
                 and (exit_mode == "trend" or (c - swing_low[i]) > 0)
-                and limited_base_ok
+                and limited_long_base_ok
             )
             short_cond = (
                 just_turned_red
@@ -831,7 +943,7 @@ def detect_supertrend_signals(
                 and pd.notna(st)
                 and pd.notna(e2)
                 and (exit_mode == "trend" or (swing_high[i] - c) > 0)
-                and limited_base_ok
+                and limited_short_base_ok
             )
             if long_cond:
                 pending_entry = {"side": "long", "signal_bar": i, "count_toward_max": True}
@@ -849,7 +961,7 @@ def detect_supertrend_signals(
                 and pd.notna(e2)
                 and st > e2
                 and (exit_mode == "trend" or (c - swing_low[i]) > 0)
-                and limited_base_ok
+                and limited_long_base_ok
             )
             short_cond = (
                 not flip_line_trade_taken
@@ -860,7 +972,7 @@ def detect_supertrend_signals(
                 and pd.notna(e2)
                 and st < e2
                 and (exit_mode == "trend" or (swing_high[i] - c) > 0)
-                and limited_base_ok
+                and limited_short_base_ok
             )
             if long_cond:
                 pending_entry = {"side": "long", "signal_bar": i, "count_toward_max": True}
@@ -987,6 +1099,8 @@ def detect_supertrend_signals(
                 exit_prices=exit_prices_map,
                 benchmark_returns=bm_returns,
                 alpha_returns=alpha_returns,
+                trade_count_in_wave=int(tr.get("trade_count_in_wave", 1)),
+                days_below_ema200_before_cross=int(days_below_ema200_before_cross_arr[int(tr["signal_bar_idx"])]),
             )
         )
 
@@ -1010,6 +1124,8 @@ def signals_to_dataframe(
             "exit_mode": ev.exit_mode,
             "side": ev.side,
             "entry_reason": ev.entry_reason,
+            "trade_count_in_wave": ev.trade_count_in_wave,
+            "days_below_ema200_before_cross": ev.days_below_ema200_before_cross,
             "signal_date": ev.signal_date.strftime("%Y-%m-%d"),
             "entry_price": ev.entry_price,
             "supertrend": ev.supertrend,
@@ -1072,10 +1188,17 @@ def compare_all_supertrend_strategies(
     trade_count_logic: str = "legacy",
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    short_tp_multiplier: Optional[float] = None,
+    short_max_trades: Optional[int] = None,
+    min_wave_gain_pct: Optional[float] = None,
+    skip_wave_gain_max_days_below: int = 0,
 ) -> pd.DataFrame:
-    """Evaluate and compare all 10 Supertrend strategies (excluding weekly EMA filter) across the loaded price dictionary."""
+    """Evaluate and compare all Supertrend strategies (excluding weekly EMA filter) across the loaded price dictionary."""
     records = []
     for mode_key, meta in SUPERTREND_STRATEGIES.items():
+        mode_wave_gain = float(meta.get("default_min_wave_gain_pct", 0.0))
+        if mode_wave_gain <= 0.0 and min_wave_gain_pct is not None and float(min_wave_gain_pct) > 0.0:
+            mode_wave_gain = float(min_wave_gain_pct)
         all_evs: List[SupertrendSignalEvent] = []
         for sym, p_df in price_dict.items():
             evs = detect_supertrend_signals(
@@ -1095,6 +1218,10 @@ def compare_all_supertrend_strategies(
                 forward_days=[20],
                 start_date=start_date,
                 end_date=end_date,
+                short_tp_multiplier=short_tp_multiplier,
+                short_max_trades=short_max_trades,
+                min_wave_gain_pct=mode_wave_gain,
+                skip_wave_gain_max_days_below=skip_wave_gain_max_days_below,
             )
             all_evs.extend(evs)
 
@@ -1174,6 +1301,10 @@ def analyze_tp_multiplier_sensitivity(
     trade_count_logic: str = "legacy",
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    short_tp_multiplier: Optional[float] = None,
+    short_max_trades: Optional[int] = None,
+    min_wave_gain_pct: Optional[float] = None,
+    skip_wave_gain_max_days_below: int = 0,
 ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Evaluate how TP Multiplier (Risk-Reward ratio) impacts Win Rate, Return, and Profit Factor overall and by Sector.
 
@@ -1195,6 +1326,9 @@ def analyze_tp_multiplier_sensitivity(
         "adx_uptrend_tp": "adx_uptrend_tp",
         "cross_trend": "cross_tp",
         "cross_tp": "cross_tp",
+        "ema_cross_30pct_flip_trend": "ema_cross_30pct_flip_tp",
+        "ema_cross_30pct_flip_tp": "ema_cross_30pct_flip_tp",
+        "ema_cross_30pct_adx_tp": "ema_cross_30pct_adx_tp",
     }
     eval_mode = tp_mode_map.get(strategy_mode, "tp")
 
@@ -1226,6 +1360,10 @@ def analyze_tp_multiplier_sensitivity(
                 forward_days=[20],
                 start_date=start_date,
                 end_date=end_date,
+                short_tp_multiplier=short_tp_multiplier if short_tp_multiplier is not None else float(tp_mult),
+                short_max_trades=short_max_trades,
+                min_wave_gain_pct=min_wave_gain_pct,
+                skip_wave_gain_max_days_below=skip_wave_gain_max_days_below,
             )
             all_evs.extend(evs)
 

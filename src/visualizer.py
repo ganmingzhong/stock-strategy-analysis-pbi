@@ -869,3 +869,159 @@ def create_tp_sensitivity_plotly(tp_df: pd.DataFrame) -> go.Figure:
     return fig
 
 
+def create_compounded_equity_plotly(
+    yearly_df: pd.DataFrame,
+    trade_curve_df: Optional[pd.DataFrame] = None,
+    title: str = "Compounded Line ($) by Year",
+    initial_capital: float = 10000.0,
+    granularity: str = "yearly",
+    height: int = 380,
+) -> go.Figure:
+    """Create interactive Plotly Compounded Line ($) chart matching the Power BI lineChart visual."""
+    fig = go.Figure()
+
+    if granularity == "trade" and trade_curve_df is not None and not trade_curve_df.empty:
+        x_vals = [pd.to_datetime(trade_curve_df["_dt"].iloc[0]) - pd.Timedelta(days=1)] + list(
+            pd.to_datetime(trade_curve_df["_dt"])
+        )
+        y_vals = [float(initial_capital)] + list(trade_curve_df["compounded_equity"].astype(float))
+        hover_txt = ["Initial Capital"] + [
+            f"{t} ({d}) | Equity: ${eq:,.2f}"
+            for t, d, eq in zip(
+                trade_curve_df["ticker"],
+                trade_curve_df["signal_date"],
+                trade_curve_df["compounded_equity"],
+            )
+        ]
+        line_color = "#22c55e" if y_vals[-1] >= initial_capital else "#ef4444"
+        fill_color = "rgba(34, 197, 94, 0.14)" if y_vals[-1] >= initial_capital else "rgba(239, 68, 68, 0.14)"
+        fig.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=y_vals,
+                mode="lines+markers",
+                name="Compounded Line ($)",
+                line=dict(color=line_color, width=2.8),
+                marker=dict(size=5, color=line_color),
+                fill="tozeroy",
+                fillcolor=fill_color,
+                text=hover_txt,
+                hovertemplate="%{text}<extra></extra>",
+            )
+        )
+        x_title = "Signal Date"
+    elif yearly_df is not None and not yearly_df.empty:
+        x_vals = [str(y) for y in yearly_df["year_label"]]
+        y_vals = list(yearly_df["compounded_equity"].astype(float))
+        hover_txt = [
+            f"Year: {yl}<br>Compounded Equity: ${eq:,.2f}<br>Signals: {sig} | Win Rate: {wr:.1f}% | Sum Return: {sr:+.1f}%"
+            for yl, eq, sig, wr, sr in zip(
+                yearly_df["year_label"],
+                yearly_df["compounded_equity"],
+                yearly_df["total_signal"],
+                yearly_df["win_rate"],
+                yearly_df["sum_return"],
+            )
+        ]
+        line_color = "#38bdf8" if y_vals[-1] >= initial_capital else "#ef4444"
+        fill_color = "rgba(56, 189, 248, 0.16)" if y_vals[-1] >= initial_capital else "rgba(239, 68, 68, 0.14)"
+        fig.add_trace(
+            go.Scatter(
+                x=x_vals,
+                y=y_vals,
+                mode="lines+markers+text",
+                name="Compounded Line ($)",
+                line=dict(color=line_color, width=3.2),
+                marker=dict(size=9, color=line_color, line=dict(color="#0f172a", width=1.5)),
+                fill="tozeroy",
+                fillcolor=fill_color,
+                text=[f"${v:,.0f}" for v in y_vals],
+                textposition="top center",
+                hovertext=hover_txt,
+                hoverinfo="text",
+            )
+        )
+        x_title = "signal_date Year"
+    else:
+        return fig
+
+    fig.add_hline(
+        y=float(initial_capital),
+        line_dash="dash",
+        line_color="#94a3b8",
+        line_width=1.5,
+        annotation_text=f"Start (${initial_capital:,.0f})",
+    )
+
+    fig.update_layout(
+        title=title,
+        xaxis_title=x_title,
+        yaxis_title="Compounded Line ($)",
+        template="plotly_dark",
+        height=height,
+        margin=dict(l=20, r=20, t=50, b=30),
+        showlegend=False,
+    )
+    return fig
+
+
+def create_pbix_stock_quadrant_plotly(ticker_df: pd.DataFrame) -> go.Figure:
+    """Plot Win Rate (%) vs Cumulative Return (%) quadrant scatter to spot repeatable high-return winners."""
+    if ticker_df.empty:
+        return go.Figure()
+
+    color_map = {
+        "Consistent Winner": "#22c55e",
+        "Profitable / Concentrated": "#38bdf8",
+        "Weak / Unprofitable": "#ef4444",
+    }
+    fig = go.Figure()
+    for tier in ["Consistent Winner", "Profitable / Concentrated", "Weak / Unprofitable"]:
+        sub = ticker_df[ticker_df["quality_tier"] == tier]
+        if sub.empty:
+            continue
+        sizes = np.clip(sub["total_signal"].astype(float) * 4.5 + 8.0, 10.0, 32.0)
+        hover_texts = [
+            f"<b>{r['ticker']}</b> ({r.get('name', '')})<br>"
+            f"Sector: {r.get('sector', 'Unknown')}<br>"
+            f"Cumulative Return: {r['target_return']:+.2f}%<br>"
+            f"Win Rate: {r['win_rate']:.1f}% ({r['total_signal']} signals)<br>"
+            f"Profit Factor: {r['profit_factor']:.2f}<br>"
+            f"Top Win Contribution: {r['top_win_contribution']:.1f}%"
+            for _, r in sub.iterrows()
+        ]
+        fig.add_trace(
+            go.Scatter(
+                x=sub["win_rate"],
+                y=sub["target_return"],
+                mode="markers+text",
+                name=tier,
+                text=sub["ticker"],
+                textposition="top center",
+                textfont=dict(size=10),
+                marker=dict(
+                    size=sizes,
+                    color=color_map.get(tier, "#38bdf8"),
+                    opacity=0.85,
+                    line=dict(width=1, color="#0f172a"),
+                ),
+                hovertext=hover_texts,
+                hoverinfo="text",
+            )
+        )
+
+    fig.add_vline(x=60.0, line_dash="dash", line_color="#f59e0b", line_width=1.3, annotation_text="60% Win Rate")
+    fig.add_hline(y=80.0, line_dash="dot", line_color="#94a3b8", line_width=1.3, annotation_text="+80% Cumul. Return")
+
+    fig.update_layout(
+        title="Screened Stocks Quadrant: Win Rate (%) vs. Cumulative Return (%) [Bubble Size = Signal Count]",
+        xaxis_title="Win Rate_S% (%)",
+        yaxis_title="Cumulative Return (%)",
+        template="plotly_dark",
+        height=420,
+        margin=dict(l=20, r=20, t=50, b=30),
+        legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+    )
+    return fig
+
+
